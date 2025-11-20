@@ -1,0 +1,147 @@
+Python
+import streamlit as st
+import yfinance as yf
+import pandas as pd
+import plotly.graph_objects as go
+from ta.trend import MACD, SMAIndicator
+from ta.momentum import RSIIndicator, StochIndicator
+from ta.volatility import BollingerBands
+from datetime import datetime
+
+# 頁面設定
+st.set_page_config(page_title="專業股票分析App", layout="wide")
+st.title("📈 專業股票分析工具（台股/美股港股日股全支援）")
+
+# 側邊欄選股
+st.sidebar.header("🔍 股票選擇")
+default_tickers = {
+    "台積電": "2330.TW", "聯發科": "2454.TW", "台達電": "2308.TW",
+    "鴻海": "2317.TW", "廣達": "2382.TW", "聯電": "2303.TW",
+    "Apple": "AAPL", "NVIDIA": "NVDA", "Tesla": "TSLA",
+    "騰訊": "0700.HK", "美團": "3690.HK", "日經ETF": "1329.TW"
+}
+
+selection = st.sidebar.selectbox("快速選股", options=list(default_tickers.keys()))
+ticker = st.sidebar.text_input("或自行輸入股票代碼（例如 2330.TW）", value=default_tickers[selection])
+
+# 時間範圍
+period_options = {
+    "1個月": "1mo", "3個月": "3mo", "6個月": "6mo",
+    "1年": "1y", "2年": "2y", "5年": "5y", "最大": "max"
+}
+period = st.sidebar.selectbox("時間範圍", options=list(period_options.keys()), index=3)
+
+# 開始分析按鈕
+if st.sidebar.button("🚀 開始分析", type="primary"):
+    with st.spinner("正在下載資料..."):
+        # 下載歷史數據
+        data = yf.download(ticker, period=period_options[period], interval="1d")
+        if data.empty:
+            st.error("找不到此股票代碼或暫無資料，請確認代碼是否正確")
+            st.stop()
+
+        # 取得即時資訊
+        info = yf.Ticker(ticker).info
+        current_price = info.get('currentPrice') or info.get('regularMarketPrice') or data['Close'][-1]
+        previous_close = info.get('previousClose') or data['Close'][-2] if len(data) > 1 else current_price
+        change = current_price - previous_close
+        change_pct = change / previous_close * 100 if previous_close != 0 else 0
+
+        # 標頭即時資訊
+        col1, col2, col3, col4, col5 = st.columns(5)
+        col1.metric("股票名稱", info.get('longName', ticker))
+        col2.metric("最新價格", f"{current_price:,.2f}", 
+                    f"{change:+.2f} ({change_pct:+.2f}%)")
+        col3.metric("成交量", f"{data['Volume'][-1]:,}")
+        col4.metric("市值", f"{info.get('marketCap', 0):,.0f}")
+        col5.metric("本益比 PE", f"{info.get('trailingPE', 0):.1f}")
+
+        # 技術指標計算
+        close = data['Close']
+        data['MA5']   = SMAIndicator(close, window=5).sma_indicator()
+        data['MA10']  = SMAIndicator(close, window=10).sma_indicator()
+        data['MA20']  = SMAIndicator(close, window=20).sma_indicator()
+        data['MA60']  = SMAIndicator(close, window=60).sma_indicator()
+        data['MA120'] = SMAIndicator(close, window=120).sma_indicator()
+        data['MA240'] = SMAIndicator(close, window=240).sma_indicator()
+
+        macd = MACD(close)
+        data['MACD'] = macd.macd()
+        data['MACD_signal'] = macd.macd_signal()
+        data['MACD_hist'] = macd.macd_diff()
+
+        data['RSI'] = RSIIndicator(close, window=14).rsi()
+
+        stoch = StochIndicator(data['High'], data['Low'], close)
+        data['K'] = stoch.stoch()
+        data['D'] = stoch.stoch_signal()
+
+        bb = BollingerBands(close)
+        data['BB_upper'] = bb.bollinger_hband()
+        data['BB_middle'] = bb.bollinger_mavg()
+        data['BB_lower'] = bb.bollinger_lband()
+
+        # 主圖：K線 + 均線 + 布林
+        fig = go.Figure()
+
+        fig.add_trace(go.Candlestick(
+            x=data.index, open=data['Open'], high=data['High'],
+            low=data['Low'], close=data['Close'], name="K線"
+        ))
+
+        colors = ["#FF6B6B", "#4ECDC4", "#45B7D1", "#96CEB4", "#DDA0DD", "#98D8C8"]
+        for i, ma in enumerate(['MA5','MA10','MA20','MA60','MA120','MA240']):
+            fig.add_trace(go.Scatter(x=data.index, y=data[ma], name=ma, 
+                                   line=dict(width=1.5, color=colors[i])))
+
+        fig.add_trace(go.Scatter(x=data.index, y=data['BB_upper'], name='布林上軌', 
+                               line=dict(color='gray', dash='dash')))
+        fig.add_trace(go.Scatter(x=data.index, y=data['BB_lower'], name='布林下軌', 
+                               line=dict(color='gray', dash='dash')))
+
+        fig.update_layout(
+            title=f"{ticker} K線圖與技術指標",
+            xaxis_rangeslider_visible=False,
+            height=600,
+            template="plotly_dark"
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+        # 子圖：MACD
+        fig2 = go.Figure()
+        fig2.add_trace(go.Scatter(x=data.index, y=data['MACD'], name='MACD', line=dict(color='#FF6B6B')))
+        fig2.add_trace(go.Scatter(x=data.index, y=data['MACD_signal'], name='Signal', line=dict(color='#4ECDC4')))
+        fig2.add_trace(go.Bar(x=data.index, y=data['MACD_hist'], name='Histogram'))
+        fig2.update_layout(title="MACD", height=300, template="plotly_dark")
+        st.plotly_chart(fig2, use_container_width=True)
+
+        # 子圖：RSI + KDJ
+        col1, col2 = st.columns(2)
+        with col1:
+            fig_rsi = go.Figure()
+            fig_rsi.add_trace(go.Scatter(x=data.index, y=data['RSI'], name='RSI', line=dict(color='#FFD93D')))
+            fig_rsi.add_hline(y=70, line_dash="dash", line_color="red")
+            fig_rsi.add_hline(y=30, line_dash="dash", line_color="green")
+            fig_rsi.update_layout(title="RSI", height=300, template="plotly_dark")
+            st.plotly_chart(fig_rsi, use_container_width=True)
+
+        with col2:
+            fig_kd = go.Figure()
+            fig_kd.add_trace(go.Scatter(x=data.index, y=data['K'], name='%K', line=dict(color='#FF6B6B')))
+            fig_kd.add_trace(go.Scatter(x=data.index, y=data['D'], name='%D', line=dict(color='#4ECDC4')))
+            fig_kd.update_layout(title="KDJ", height=300, template="plotly_dark")
+            st.plotly_chart(fig_kd, use_container_width=True)
+
+        # 成交量
+        fig_vol = go.Figure()
+        fig_vol.add_trace(go.Bar(x=data.index, y=data['Volume'], name='成交量'))
+        fig_vol.update_layout(title="成交量", height=250, template="plotly_dark")
+        st.plotly_chart(fig_vol, use_container_width=True)
+
+        # 資料表
+        with st.expander("📊 查看完整歷史數據"):
+            st.dataframe(data.round(2).tail(100), use_container_width=True)
+
+st.success("分析完成！左側欄可隨時切換股票～")
+
+
